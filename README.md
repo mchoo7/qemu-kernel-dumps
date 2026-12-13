@@ -6,27 +6,45 @@ file, dump, and `core.txt` to a shared FAT32 image. A panic dump cannot be
 written directly to FAT: filesystems are unavailable while the kernel dumps.
 After reboot, `savecore` copies it to the guest filesystem.
 
-The six architecture names are `amd64` (x86-64), `arm` (armv7), `arm64`
-(aarch64), `ppc64be`, `ppc64le`, and `riscv`. Use 1 GiB of guest RAM to keep
-dumps below FAT32's 4 GiB per-file limit.
+The six architecture names are `amd64`, `armv7`, `aarch64`, `powerpc64`,
+`powerpc64le`, and `riscv64`. Use 1 GiB of guest RAM to keep dumps below
+FAT32's 4 GiB per-file limit.
 
 ## Build root images
 
-Use the recovered `build-vm-images.sh` script to build all six bootable raw
-images. It maps each name to the correct `TARGET`, `TARGET_ARCH`, and
-`KERNCONF`, and writes images below `VMROOT/root`:
+Use `build-vm-images.sh` to build all six bootable raw images with their
+generic kernels. `SRCROOT` points to the FreeBSD source tree. The script writes
+images under `VMROOT/root`. Set `VMROOT`, `SRCROOT`, `JOBS`, `VMSIZE`, and
+`ARCHES` in the environment or pass them as named `KEY=value` arguments after
+the script name. Arguments take precedence over environment variables. The
+defaults are `/home/mchoo/cfi-vms` for `VMROOT` and `/home/mchoo/freebsd/src`
+for `SRCROOT`.
 
 ```sh
-SRCROOT=/usr/home/mchoo/freebsd/src
-VMROOT=/usr/home/mchoo/vm-images
-
-SRCROOT="$SRCROOT" ./build-vm-images.sh "$VMROOT"
+export SRCROOT=/usr/home/mchoo/freebsd/src
+export VMROOT=/usr/home/mchoo/vm-images
+./build-vm-images.sh
 ```
 
-The script produces `amd64.raw`, `arm.raw`, `arm64.raw`, `ppc64be.raw`,
-`ppc64le.raw`, and `riscv.raw`. Build a subset by setting `ARCHES`, for example
-to `amd64 arm64 riscv`, or change `JOBS` and `VMSIZE` through the environment.
-The kernel and matching debug file in each image come from the same build.
+```sh
+./build-vm-images.sh VMROOT=/usr/home/mchoo/vm-images SRCROOT=/usr/home/mchoo/freebsd/src
+```
+
+`ARCHES` takes a space-separated list of `arch/kernconf` entries using
+FreeBSD's `TARGET_ARCH` names. The default list specifies
+`powerpc64/GENERIC64`, `powerpc64le/GENERIC64LE`, and `GENERIC` for the other
+four architectures. Explicit configurations must exist under
+`$SRCROOT/sys/$TARGET/conf`. The script checks every entry before building
+any images. For a bare architecture or an entry ending in `/`, FreeBSD
+chooses the kernel configuration.
+
+```sh
+./build-vm-images.sh JOBS=4 VMSIZE=16g ARCHES='amd64/GENERIC-NODEBUG aarch64 riscv64/'
+```
+
+The script writes one `<arch>.raw` image per architecture. The kernel and
+matching debug file in each image come from the same build. `JOBS` defaults
+to the host CPU count and `VMSIZE` defaults to `8g`.
 
 ## Create images
 
@@ -34,7 +52,6 @@ Create one root disk per architecture, one reusable raw dump disk, and one
 shared FAT32 collector image:
 
 ```sh
-SRCROOT=/usr/home/mchoo/freebsd/src
 VMROOT=/usr/home/mchoo/vm-images
 mkdir -p "$VMROOT/extracted"
 truncate -s 2G  "$VMROOT/dump.raw"
@@ -136,7 +153,7 @@ qemu-system-arm -s \
   -machine virt -cpu cortex-a15 -accel tcg,thread=multi \
   -smp 2 -m 1024 -bios /usr/local/share/qemu/edk2-arm-code.fd \
   -nographic \
-  -drive if=none,id=root,format=raw,file="$VMROOT/root/arm.raw" \
+  -drive if=none,id=root,format=raw,file="$VMROOT/root/armv7.raw" \
   -device virtio-blk-device,drive=root,bootindex=1 \
   -drive if=none,id=dump,format=raw,file="$VMROOT/dump.raw" \
   -device virtio-blk-device,drive=dump \
@@ -153,7 +170,7 @@ qemu-system-aarch64 -s \
   -machine virt -cpu cortex-a57 -accel tcg,thread=multi \
   -smp 2 -m 1024 -bios /usr/local/share/qemu/edk2-aarch64-code.fd \
   -nographic \
-  -drive if=none,id=root,format=raw,file="$VMROOT/root/arm64.raw" \
+  -drive if=none,id=root,format=raw,file="$VMROOT/root/aarch64.raw" \
   -device virtio-blk-device,drive=root,bootindex=1 \
   -drive if=none,id=dump,format=raw,file="$VMROOT/dump.raw" \
   -device virtio-blk-device,drive=dump \
@@ -172,7 +189,7 @@ qemu-system-riscv64 -s \
   -accel tcg,thread=multi -smp 2 -m 1024 -nographic \
   -blockdev node-name=pflash0,driver=file,read-only=on,filename=/usr/local/share/qemu/edk2-riscv-code.fd \
   -blockdev node-name=pflash1,driver=file,filename="$VMROOT/riscv-vars.fd" \
-  -drive if=none,id=root,format=raw,file="$VMROOT/root/riscv.raw" \
+  -drive if=none,id=root,format=raw,file="$VMROOT/root/riscv64.raw" \
   -device virtio-blk-device,drive=root,bootindex=1 \
   -drive if=none,id=dump,format=raw,file="$VMROOT/dump.raw" \
   -device virtio-blk-device,drive=dump \
@@ -185,7 +202,7 @@ qemu-system-riscv64 -s \
 PowerPC64 (use the matching endian guest image):
 
 ```sh
-arch=ppc64be                 # or ppc64le
+arch=powerpc64               # or powerpc64le
 qemu-system-ppc64 -s \
   -machine pseries -cpu power9 -accel tcg,thread=multi \
   -smp 2 -m 1024 -nographic \

@@ -1,81 +1,97 @@
 #!/bin/sh
 #
-# build-cfi-vms.sh [output-directory]
+# Usage: build-vm-images.sh [VMROOT=path] [SRCROOT=path] [JOBS=count] [VMSIZE=size] [ARCHES=list]
 #
 
-set -eu
+set -efu
 
-SRCTOP=${SRCTOP:-/home/mchoo/freebsd/src}
-VMROOT=${1:-/home/mchoo/cfi-vms}
+for arg do
+      case "$arg" in
+      VMROOT=?*) VMROOT=${arg#*=} ;;
+      SRCROOT=?*) SRCROOT=${arg#*=} ;;
+      JOBS=*) JOBS=${arg#*=} ;;
+      VMSIZE=*) VMSIZE=${arg#*=} ;;
+      ARCHES=*) ARCHES=${arg#*=} ;;
+      *)
+              printf 'Usage: %s [VMROOT=path] [SRCROOT=path] [JOBS=count] [VMSIZE=size] [ARCHES=list]\n' "$0" >&2
+              exit 1
+              ;;
+      esac
+done
+
+VMROOT=${VMROOT:-/home/mchoo/vm-images}
+SRCROOT=${SRCROOT:-/home/mchoo/freebsd/src}
 JOBS=${JOBS:-$(sysctl -n hw.ncpu)}
 VMSIZE=${VMSIZE:-8g}
-ARCHES=${ARCHES:-"amd64 arm arm64 ppc64be ppc64le riscv"}
+ARCHES=${ARCHES:-"amd64/GENERIC armv7/GENERIC aarch64/GENERIC
+powerpc64/GENERIC64 powerpc64le/GENERIC64LE riscv64/GENERIC"}
 
-if [ ! -f "$SRCTOP/Makefile" ]; then
-      echo "Invalid SRCTOP: $SRCTOP" >&2
+if [ ! -f "$SRCROOT/Makefile" ]; then
+      echo "Invalid SRCROOT: $SRCROOT" >&2
       exit 1
 fi
 
-mkdir -p "$VMROOT/root"
-
-build_arch()
+parse_arch()
 {
-      name=$1
+      target_arch=${1%%/*}
+      case "$1" in
+      */*/*)
+              echo "Invalid ARCHES entry: $1 (expected arch or arch/kernconf)" >&2
+              return 1
+              ;;
+      */*) kernconf=${1#*/} ;;
+      *)   kernconf= ;;
+      esac
 
-      case "$name" in
-      amd64)
-              target=amd64
-              target_arch=amd64
-              kernconf=GENERIC
-              ;;
-      arm)
-              target=arm
-              target_arch=armv7
-              kernconf=GENERIC
-              ;;
-      arm64)
-              target=arm64
-              target_arch=aarch64
-              kernconf=GENERIC
-              ;;
-      ppc64be)
-              target=powerpc
-              target_arch=powerpc64
-              kernconf=GENERIC64
-              ;;
-      ppc64le)
-              target=powerpc
-              target_arch=powerpc64le
-              kernconf=GENERIC64LE
-              ;;
-      riscv)
-              target=riscv
-              target_arch=riscv64
-              kernconf=GENERIC
-              ;;
+      case "$target_arch" in
+      amd64) target=amd64 ;;
+      armv7) target=arm ;;
+      aarch64) target=arm64 ;;
+      powerpc64|powerpc64le) target=powerpc ;;
+      riscv64) target=riscv ;;
       *)
-              echo "Unknown architecture: $name" >&2
+              echo "Unknown architecture: $target_arch" >&2
               return 1
               ;;
       esac
+}
 
+check_arch()
+{
+      parse_arch "$1" || return 1
+      [ -n "$kernconf" ] || return 0
+
+      kernconf_path="$SRCROOT/sys/$target/conf/$kernconf"
+      if [ ! -f "$kernconf_path" ]; then
+              printf 'Kernel configuration not found: %s\n' "$kernconf_path" >&2
+              return 1
+      fi
+}
+
+build_arch()
+{
+      parse_arch "$1" || return 1
       echo
-      echo "===> Building $name"
+      echo "===> Building $target_arch${kernconf:+/$kernconf}"
       echo "     TARGET=$target"
       echo "     TARGET_ARCH=$target_arch"
-      echo "     KERNCONF=$kernconf"
 
-      make -C "$SRCTOP" -j"$JOBS" \
+      set --
+      if [ -n "$kernconf" ]; then
+              set -- "KERNCONF=$kernconf"
+      fi
+
+      make -C "$SRCROOT" -j"$JOBS" \
           TARGET="$target" \
           TARGET_ARCH="$target_arch" \
           WITH_DEBUG_FILES=yes \
           WITH_KERNEL_SYMBOLS=yes \
           buildworld
 
-      make -C "$SRCTOP" -j"$JOBS" \
+      make -C "$SRCROOT" -j"$JOBS" \
           TARGET="$target" \
           TARGET_ARCH="$target_arch" \
-          KERNCONF="$kernconf" \
+          "$@" \
           WITH_KERNEL_SYMBOLS=yes \
           buildkernel
 
@@ -83,10 +99,10 @@ build_arch()
       # vm-image is represented by a stamp file. Clean the target-specific
       # release directory so rerunning this script rebuilds the image.
       #
-      make -C "$SRCTOP/release" \
+      make -C "$SRCROOT/release" \
           TARGET="$target" \
           TARGET_ARCH="$target_arch" \
-          KERNCONF="$kernconf" \
+          "$@" \
           NO_ROOT=yes \
           WITH_VMIMAGES=yes \
           WITHOUT_QEMU=yes \
@@ -94,10 +110,10 @@ build_arch()
           VMFSLIST=ufs \
           clean
 
-      make -C "$SRCTOP/release" \
+      make -C "$SRCROOT/release" \
           TARGET="$target" \
           TARGET_ARCH="$target_arch" \
-          KERNCONF="$kernconf" \
+          "$@" \
           NOPKGBASE=yes \
           NOPORTS=yes \
           NO_ROOT=yes \
@@ -111,13 +127,13 @@ build_arch()
           WITH_KERNEL_SYMBOLS=yes \
           vm-image
 
-      relobj=$(make -C "$SRCTOP/release" \
+      relobj=$(make -C "$SRCROOT/release" \
           TARGET="$target" \
           TARGET_ARCH="$target_arch" \
           -V .OBJDIR)
 
       image="$relobj/vm.ufs.raw"
-      output="$VMROOT/root/$name.raw"
+      output="$VMROOT/root/$target_arch.raw"
 
       if [ ! -f "$image" ]; then
               echo "VM image was not created: $image" >&2
@@ -130,8 +146,14 @@ build_arch()
       ls -lh "$output"
 }
 
-for arch in $ARCHES; do
-      build_arch "$arch"
+for entry in $ARCHES; do
+      check_arch "$entry"
+done
+
+mkdir -p "$VMROOT/root"
+
+for entry in $ARCHES; do
+      build_arch "$entry"
 done
 
 echo
